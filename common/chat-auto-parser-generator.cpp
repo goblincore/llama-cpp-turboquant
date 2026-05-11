@@ -84,9 +84,6 @@ common_chat_params peg_generator::generate_parser(const common_chat_template &  
                                                                                   autoparser.tools.format.per_call_start;
 
     bool has_response_format = !inputs.json_schema.empty() && inputs.json_schema.is_object();
-    bool include_grammar = has_response_format || (has_tools &&
-            ((inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO && !trigger_marker.empty()) ||
-              inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
 
     // FSM structured CoT: when active for this request, force the grammar to
     // apply from the start of generation (not lazily on tool-call trigger).
@@ -95,6 +92,20 @@ common_chat_params peg_generator::generate_parser(const common_chat_template &  
     // inside <think>...</think> because the grammar only kicks in at tool-
     // call markers.
     bool fsm_force_eager = fsm_think_active(inputs);
+
+    // 2026-05-10: include FSM-on in include_grammar so the structured-think
+    // grammar gets BUILT, not just declared. Pre-fix, the grammar was only
+    // built when tools or a json_schema were present in the request; for
+    // plain chat-completions with FSM=on the entire build block was skipped
+    // and the model sampled freely (the post-hoc parser then rejected the
+    // non-conforming output with HTTP 500). Adding fsm_force_eager here
+    // wires the same structured grammar that already exists in the
+    // analyze_reasoning::build_parser path into chat_params.grammar so the
+    // sampler actually constrains generation to GOAL/APPROACH/EDGE shape.
+    bool include_grammar = has_response_format || (has_tools &&
+            ((inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO && !trigger_marker.empty()) ||
+              inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED)) ||
+            fsm_force_eager;
 
     if (include_grammar) {
         data.grammar_lazy = !has_response_format && !fsm_force_eager && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
