@@ -53,3 +53,11 @@ struct llama_sampler * common_reasoning_budget_init(
         common_reasoning_budget_state    initial_state);
 
 common_reasoning_budget_state common_reasoning_budget_get_state(const struct llama_sampler * smpl);
+
+// Force the reasoning budget into the FORCING state, queuing the forced_tokens
+// sequence (typically </think>) for token-by-token emission. Returns false if
+// the sampler is null or has no forced_tokens configured.
+bool common_reasoning_budget_force_end(struct llama_sampler * smpl);
+
+// Number of forced_tokens this sampler is configured to emit when forcing.
+size_t common_reasoning_budget_forced_token_count(const struct llama_sampler * smpl);

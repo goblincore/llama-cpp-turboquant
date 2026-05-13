@@ -74,6 +74,7 @@ struct task_params {
 
     struct common_params_sampling sampling;
     struct common_params_speculative speculative;
+    common_reasoning_loop_guard_params reasoning_loop_guard;
 
     // response formatting
     bool               verbose  = false;

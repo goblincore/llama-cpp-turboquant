@@ -716,6 +716,30 @@ std::string common_sampler_prev_str(common_sampler * gsmpl, llama_context * ctx_
     return result;
 }
 
+common_reasoning_budget_state common_sampler_get_reasoning_budget_state(const struct common_sampler * gsmpl) {
+    if (!gsmpl) {
+        return REASONING_BUDGET_IDLE;
+    }
+
+    return common_reasoning_budget_get_state(gsmpl->rbudget);
+}
+
+bool common_sampler_force_reasoning_end(struct common_sampler * gsmpl) {
+    if (!gsmpl) {
+        return false;
+    }
+
+    return common_reasoning_budget_force_end(gsmpl->rbudget);
+}
+
+size_t common_sampler_reasoning_forced_token_count(const struct common_sampler * gsmpl) {
+    if (!gsmpl) {
+        return 0;
+    }
+
+    return common_reasoning_budget_forced_token_count(gsmpl->rbudget);
+}
+
 char common_sampler_type_to_chr(enum common_sampler_type cnstr) {
     switch (cnstr) {
         case COMMON_SAMPLER_TYPE_DRY:         return 'd';

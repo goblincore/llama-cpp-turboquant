@@ -15,6 +15,8 @@ add_library(${TARGET} STATIC
     server-context.h
     server-tools.cpp
     server-tools.h
+    server-loop-guard.cpp
+    server-loop-guard.h
 )
 
 if (BUILD_SHARED_LIBS)

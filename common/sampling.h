@@ -3,6 +3,7 @@
 #include "llama.h"
 
 #include "common.h"
+#include "reasoning-budget.h"
 
 #include <string>
 #include <vector>
@@ -102,6 +103,12 @@ std::string common_sampler_print(const struct common_sampler * gsmpl);
 
 // get a string representation of the last accepted tokens
 std::string common_sampler_prev_str(common_sampler * gsmpl, llama_context * ctx, int n);
+
+common_reasoning_budget_state common_sampler_get_reasoning_budget_state(const struct common_sampler * gsmpl);
+
+bool common_sampler_force_reasoning_end(struct common_sampler * gsmpl);
+
+size_t common_sampler_reasoning_forced_token_count(const struct common_sampler * gsmpl);
 
 char        common_sampler_type_to_chr(enum common_sampler_type cnstr);
 std::string common_sampler_type_to_str(enum common_sampler_type cnstr);

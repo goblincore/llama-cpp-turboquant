@@ -11,6 +11,58 @@
 
 using json = nlohmann::ordered_json;
 
+static common_reasoning_loop_guard_mode server_reasoning_loop_guard_mode_from_name(const std::string & value) {
+    if (value == "off") {
+        return COMMON_REASONING_LOOP_GUARD_OFF;
+    }
+    if (value == "force-close") {
+        return COMMON_REASONING_LOOP_GUARD_FORCE_CLOSE;
+    }
+    if (value == "stop") {
+        return COMMON_REASONING_LOOP_GUARD_STOP;
+    }
+    throw std::runtime_error("Error: reasoning_loop_guard must be one of: off, force-close, stop");
+}
+
+static const char * server_reasoning_loop_guard_mode_name(common_reasoning_loop_guard_mode value) {
+    switch (value) {
+        case COMMON_REASONING_LOOP_GUARD_OFF:         return "off";
+        case COMMON_REASONING_LOOP_GUARD_FORCE_CLOSE: return "force-close";
+        case COMMON_REASONING_LOOP_GUARD_STOP:        return "stop";
+    }
+    return "unknown";
+}
+
+static void server_validate_reasoning_loop_guard_params(const common_reasoning_loop_guard_params & params) {
+    if (params.min_reasoning_tokens < 0) {
+        throw std::runtime_error("Error: reasoning_loop_min_tokens must be >= 0");
+    }
+    if (params.window_tokens <= 0) {
+        throw std::runtime_error("Error: reasoning_loop_window must be > 0");
+    }
+    if (params.max_period <= 0) {
+        throw std::runtime_error("Error: reasoning_loop_max_period must be > 0");
+    }
+    if (params.min_repeated_coverage <= 0) {
+        throw std::runtime_error("Error: reasoning_loop_min_coverage must be > 0");
+    }
+    if (params.check_interval <= 0) {
+        throw std::runtime_error("Error: reasoning_loop_check_interval must be > 0");
+    }
+    if (params.interventions_max < 0) {
+        throw std::runtime_error("Error: reasoning_loop_interventions must be >= 0");
+    }
+    if (params.window_tokens < params.min_repeated_coverage) {
+        throw std::runtime_error("Error: reasoning_loop_window must be >= reasoning_loop_min_coverage");
+    }
+    if (params.max_period > params.window_tokens / 3) {
+        throw std::runtime_error("Error: reasoning_loop_max_period must be <= reasoning_loop_window / 3");
+    }
+    if (params.min_reasoning_tokens < params.min_repeated_coverage) {
+        throw std::runtime_error("Error: reasoning_loop_min_tokens must be >= reasoning_loop_min_coverage");
+    }
+}
+
 //
 // task_params
 //
@@ -72,6 +124,13 @@ json task_params::to_json(bool only_metrics) const {
             {"min_keep",                  sampling.min_keep},
             {"chat_format",               common_chat_format_name(chat_parser_params.format)},
             {"reasoning_format",          common_reasoning_format_name(chat_parser_params.reasoning_format)},
+            {"reasoning_loop_guard",       server_reasoning_loop_guard_mode_name(reasoning_loop_guard.mode)},
+            {"reasoning_loop_min_tokens",  reasoning_loop_guard.min_reasoning_tokens},
+            {"reasoning_loop_window",      reasoning_loop_guard.window_tokens},
+            {"reasoning_loop_max_period",  reasoning_loop_guard.max_period},
+            {"reasoning_loop_min_coverage", reasoning_loop_guard.min_repeated_coverage},
+            {"reasoning_loop_check_interval", reasoning_loop_guard.check_interval},
+            {"reasoning_loop_interventions", reasoning_loop_guard.interventions_max},
             {"reasoning_in_content",      chat_parser_params.reasoning_in_content},
             {"generation_prompt",         chat_parser_params.generation_prompt},
             {"samplers",                  samplers},
@@ -135,6 +194,13 @@ json task_params::to_json(bool only_metrics) const {
         {"preserved_tokens",          sampling.preserved_tokens},
         {"chat_format",               common_chat_format_name(chat_parser_params.format)},
         {"reasoning_format",          common_reasoning_format_name(chat_parser_params.reasoning_format)},
+        {"reasoning_loop_guard",       server_reasoning_loop_guard_mode_name(reasoning_loop_guard.mode)},
+        {"reasoning_loop_min_tokens",  reasoning_loop_guard.min_reasoning_tokens},
+        {"reasoning_loop_window",      reasoning_loop_guard.window_tokens},
+        {"reasoning_loop_max_period",  reasoning_loop_guard.max_period},
+        {"reasoning_loop_min_coverage", reasoning_loop_guard.min_repeated_coverage},
+        {"reasoning_loop_check_interval", reasoning_loop_guard.check_interval},
+        {"reasoning_loop_interventions", reasoning_loop_guard.interventions_max},
         {"reasoning_in_content",      chat_parser_params.reasoning_in_content},
         {"generation_prompt",         chat_parser_params.generation_prompt},
         {"samplers",                  samplers},
@@ -248,6 +314,7 @@ task_params server_task::params_from_json_cmpl(
     task_params defaults;
     defaults.sampling      = params_base.sampling;
     defaults.speculative   = params_base.speculative;
+    defaults.reasoning_loop_guard = params_base.reasoning_loop_guard;
     defaults.n_keep        = params_base.n_keep;
     defaults.n_predict     = params_base.n_predict;
     defaults.n_cache_reuse = params_base.n_cache_reuse;
@@ -324,6 +391,18 @@ task_params server_task::params_from_json_cmpl(
     params.speculative.ngram_size_n     = std::max(std::min(1, (int) params.speculative.ngram_size_n),     1024);
     params.speculative.ngram_size_m     = std::max(std::min(1, (int) params.speculative.ngram_size_m),     1024);
     params.speculative.ngram_min_hits   = std::max(std::min(1, (int) params.speculative.ngram_min_hits),   1024);
+
+    params.reasoning_loop_guard = defaults.reasoning_loop_guard;
+    if (data.contains("reasoning_loop_guard")) {
+        params.reasoning_loop_guard.mode = server_reasoning_loop_guard_mode_from_name(data.at("reasoning_loop_guard").get<std::string>());
+    }
+    params.reasoning_loop_guard.min_reasoning_tokens = json_value(data, "reasoning_loop_min_tokens", params.reasoning_loop_guard.min_reasoning_tokens);
+    params.reasoning_loop_guard.window_tokens = json_value(data, "reasoning_loop_window", params.reasoning_loop_guard.window_tokens);
+    params.reasoning_loop_guard.max_period = json_value(data, "reasoning_loop_max_period", params.reasoning_loop_guard.max_period);
+    params.reasoning_loop_guard.min_repeated_coverage = json_value(data, "reasoning_loop_min_coverage", params.reasoning_loop_guard.min_repeated_coverage);
+    params.reasoning_loop_guard.check_interval = json_value(data, "reasoning_loop_check_interval", params.reasoning_loop_guard.check_interval);
+    params.reasoning_loop_guard.interventions_max = json_value(data, "reasoning_loop_interventions", params.reasoning_loop_guard.interventions_max);
+    server_validate_reasoning_loop_guard_params(params.reasoning_loop_guard);
 
     // Use OpenAI API logprobs only if n_probs wasn't provided
     if (data.contains("logprobs") && params.sampling.n_probs == defaults.sampling.n_probs){

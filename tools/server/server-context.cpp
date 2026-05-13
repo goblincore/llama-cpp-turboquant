@@ -4,6 +4,7 @@
 #include "server-http.h"
 #include "server-task.h"
 #include "server-queue.h"
+#include "server-loop-guard.h"
 
 #include "build-info.h"
 #include "common.h"
@@ -174,6 +175,14 @@ struct server_slot {
 
     common_sampler_ptr smpl;
 
+    server_loop_guard loop_guard;
+    int32_t loop_guard_interventions = 0;
+    bool loop_guard_triggered = false;
+    std::string loop_guard_action;
+    std::string loop_guard_reason;
+    int32_t reasoning_output_tokens = 0;
+    int32_t visible_output_tokens = 0;
+
     llama_token sampled; // in speculative mode, this is the last accepted token
 
     // stats
@@ -216,6 +225,15 @@ struct server_slot {
         // clear speculative decoding stats
         n_draft_total = 0;
         n_draft_accepted = 0;
+
+        // clear reasoning-loop-guard state
+        loop_guard.reset();
+        loop_guard_interventions = 0;
+        loop_guard_triggered = false;
+        loop_guard_action = "";
+        loop_guard_reason = "";
+        reasoning_output_tokens = 0;
+        visible_output_tokens = 0;
 
         task_prev = std::move(task);
         task.reset();
@@ -1320,6 +1338,14 @@ private:
             slot.smpl.reset();
         }
 
+        slot.loop_guard = server_loop_guard(task.params.reasoning_loop_guard);
+        slot.loop_guard_interventions = 0;
+        slot.loop_guard_triggered = false;
+        slot.loop_guard_action = "";
+        slot.loop_guard_reason = "";
+        slot.reasoning_output_tokens = 0;
+        slot.visible_output_tokens = 0;
+
         slot.task = std::make_unique<const server_task>(std::move(task));
 
         slot.state = slot.task->is_child()
@@ -1401,6 +1427,74 @@ private:
             slot.has_next_token = false;
 
             SLT_DBG(slot, "stopped by limit, n_decoded = %d, n_predict = %d\n", slot.n_decoded, slot.task->params.n_predict);
+        }
+
+        // reasoning-loop-guard: detect repeated/looping output and intervene
+        if (slot.has_next_token) {
+            const auto reasoning_state = common_sampler_get_reasoning_budget_state(slot.smpl.get());
+            const bool in_reasoning =
+                reasoning_state == REASONING_BUDGET_COUNTING ||
+                reasoning_state == REASONING_BUDGET_WAITING_UTF8;
+            const bool forcing_reasoning_end = reasoning_state == REASONING_BUDGET_FORCING;
+            const bool token_is_eog = llama_vocab_is_eog(vocab, result.tok);
+            const auto region = in_reasoning ? SERVER_LOOP_REGION_REASONING : SERVER_LOOP_REGION_VISIBLE;
+
+            if (!token_is_eog && !forcing_reasoning_end) {
+                if (in_reasoning) {
+                    slot.reasoning_output_tokens++;
+                } else {
+                    slot.visible_output_tokens++;
+                }
+
+                slot.loop_guard.accept(result.tok, region);
+                if (slot.loop_guard.should_check(region, false, false)) {
+                    const auto loop_result = slot.loop_guard.check(region);
+                    if (loop_result.triggered) {
+                        const auto & guard_params = slot.task->params.reasoning_loop_guard;
+
+                        slot.loop_guard_triggered = true;
+                        slot.loop_guard_reason = loop_result.kind;
+
+                        auto stop_due_to_loop_guard = [&]() {
+                            slot.loop_guard_action = "stop";
+                            slot.stop = STOP_TYPE_LIMIT;
+                            slot.has_next_token = false;
+                        };
+
+                        if (region == SERVER_LOOP_REGION_VISIBLE || guard_params.mode == COMMON_REASONING_LOOP_GUARD_STOP) {
+                            stop_due_to_loop_guard();
+                        } else if (guard_params.mode == COMMON_REASONING_LOOP_GUARD_FORCE_CLOSE &&
+                                slot.loop_guard_interventions < guard_params.interventions_max) {
+                            const int32_t remaining = slot.n_remaining;
+                            const size_t forced_n = common_sampler_reasoning_forced_token_count(slot.smpl.get());
+
+                            if (remaining != -1 && forced_n > (size_t) remaining) {
+                                stop_due_to_loop_guard();
+                            } else if (!common_sampler_force_reasoning_end(slot.smpl.get())) {
+                                SLT_WRN(slot, "%s", "reasoning-loop-guard: force-close unavailable, stopping instead\n");
+                                stop_due_to_loop_guard();
+                            } else {
+                                slot.loop_guard_interventions++;
+                                slot.loop_guard_action = "force-close";
+                            }
+                        } else {
+                            stop_due_to_loop_guard();
+                        }
+
+                        SLT_INF(slot,
+                                "reasoning-loop-guard: triggered region=%s kind=%s period=%d coverage=%d score=%.3f action=%s n_decoded=%d reasoning_tokens=%d visible_tokens=%d\n",
+                                region == SERVER_LOOP_REGION_REASONING ? "reasoning" : "visible",
+                                loop_result.kind.c_str(),
+                                loop_result.period,
+                                loop_result.coverage,
+                                (double) loop_result.score,
+                                slot.loop_guard_action.c_str(),
+                                slot.n_decoded,
+                                slot.reasoning_output_tokens,
+                                slot.visible_output_tokens);
+                    }
+                }
+            }
         }
 
         if (slot.has_new_line) {
